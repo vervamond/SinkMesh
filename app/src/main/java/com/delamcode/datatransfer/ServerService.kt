@@ -178,15 +178,29 @@ class ServerService : Service() {
     private fun computeServerUrl(serverSocket: ServerSocket?, port: Int, repo: Repo): String {
         return try {
             if (serverSocket == null || !serverSocket.isBound) return ""
-            if (repo.state.value.wifiP2pRunning) return "http://192.168.49.1:$port" //TODO: use actual logic here instead of hardcoding
             val addr = serverSocket.inetAddress
-            val host = if (addr.isAnyLocalAddress) {
-                java.net.NetworkInterface.getNetworkInterfaces().asSequence()
-                    .flatMap { it.inetAddresses.asSequence() }
-                    .firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
-                    ?.hostAddress
-            } else {
-                addr.hostAddress
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+                .filter { it.isUp && !it.isLoopback }
+                .toList()
+            val host = when {
+                repo.state.value.wifiP2pRunning -> {
+                    interfaces.asSequence()
+                        .filter { it.name.startsWith("p2p") }
+                        .flatMap { it.inetAddresses.asSequence() }
+                        .filterIsInstance<java.net.Inet4Address>()
+                        .firstOrNull()?.hostAddress
+                }
+
+                addr.isAnyLocalAddress -> {
+                    interfaces
+                        .flatMap { it.inetAddresses.asSequence() }
+                        .firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+                        ?.hostAddress
+                }
+
+                else -> {
+                    addr.hostAddress
+                }
             } ?: return ""
             "http://$host:$port"
         } catch (e: Exception) {

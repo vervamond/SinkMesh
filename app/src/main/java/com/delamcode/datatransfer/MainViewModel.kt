@@ -1,9 +1,14 @@
 package com.delamcode.datatransfer
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.SoftApConfiguration
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
@@ -11,6 +16,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.SparseIntArray
+import androidx.annotation.RequiresPermission
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.set
 import androidx.lifecycle.ViewModel
@@ -21,69 +28,68 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
-data class UiState (
-    val uiRepoState: UiRepoState,
-    val uiOnlyState: UiOnlyState
-)
-data class UiRepoState (
-    var isCheckedServer: Boolean = false,
-    var isEnabledServer: Boolean = true,
-    var isCheckedHotspot: Boolean = false,
-    var isEnabledHotspot: Boolean = true,
-    var openDirectoryUri: Uri? = null,
-    var openFileUri: Uri? = null,
-    var snackbarMessage: String = "",
-    var wifiMode: Int = 0,
-    var ssid: String = "",
-    var password: String = "",
-    var connectedClients: Int = 0,
-    var serverUri: String = "",
-    var qrCodeBitmap: Bitmap? = null,
-    var wifiP2pRunning: Boolean = false,
-    var showWifiDisabledDialog: Boolean = false,
-)
-data class UiOnlyState (
-    var filePickerWarning: Boolean = false,
-    var missingPermission: String = "",
-    var htmlPopup: Boolean = false,
-    var isServerReady: Boolean = false
+data class MainUiState(
+    val isCheckedServer: Boolean = false,
+    val isEnabledServer: Boolean = true,
+    val isCheckedHotspot: Boolean = false,
+    val isEnabledHotspot: Boolean = true,
+    val openDirectoryUri: Uri? = null,
+    val openFileUri: Uri? = null,
+    val snackbarMessage: String = "",
+    val useWifiAware: Boolean = false,
+    val band: Int = 0,
+    val ssid: String = "",
+    val password: String = "",
+    val connectedClients: Int = 0,
+    val serverUri: String = "",
+    val qrCodeBitmap: Bitmap? = null,
+    val wifiP2pRunning: Boolean = false,
+    val showWifiDisabledDialog: Boolean = false,
+    val filePickerWarning: Boolean = false,
+    val missingPermission: String = "",
+    val htmlPopup: Boolean = false,
+    val isServerReady: Boolean = false
 )
 
 class MainViewModel(private val repo: Repo) : ViewModel() {
-    private val _uiOnlyState = MutableStateFlow(UiOnlyState())
-    val uiState: StateFlow<UiState> = combine(
-        repo.state,
-        _uiOnlyState
-    ) { uiRepoState, uiOnlyState ->
-        UiState(
-            uiRepoState = UiRepoState(
-                isCheckedServer = uiRepoState.isRunningServer,
-                isEnabledServer = !uiRepoState.isConnectingServer,
-                isCheckedHotspot = uiRepoState.isRunningHotspot,
-                isEnabledHotspot = !uiRepoState.isConnectingHotspot,
-                openDirectoryUri = uiRepoState.openDirectoryUri,
-                openFileUri = uiRepoState.openFileUri,
-                wifiMode = uiRepoState.wifiMode,
-                ssid = uiRepoState.ssid,
-                password = uiRepoState.password,
-                connectedClients = uiRepoState.connectedClients,
-                serverUri = uiRepoState.serverUri,
-                snackbarMessage = uiRepoState.snackbarMessage,
-                qrCodeBitmap = uiRepoState.qrCodeBitmap,
-                wifiP2pRunning = uiRepoState.wifiP2pRunning,
-                showWifiDisabledDialog = uiRepoState.showWifiDisabledDialog
-            ),
-            uiOnlyState = uiOnlyState.copy(isServerReady = uiRepoState.openDirectoryUri != null || uiRepoState.openFileUri != null)
-        )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState(uiRepoState = UiRepoState(), uiOnlyState = UiOnlyState()))
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repo.state.collect { data ->
+                _uiState.update {
+                    it.copy(
+                        isCheckedServer = data.isRunningServer,
+                        isEnabledServer = !data.isConnectingServer,
+                        isCheckedHotspot = data.isRunningHotspot,
+                        isEnabledHotspot = !data.isConnectingHotspot,
+                        openDirectoryUri = data.openDirectoryUri,
+                        openFileUri = data.openFileUri,
+                        useWifiAware = data.useWifiAware,
+                        band = data.band,
+                        ssid = data.ssid,
+                        password = data.password,
+                        connectedClients = data.connectedClients,
+                        serverUri = data.serverUri,
+                        snackbarMessage = data.snackbarMessage,
+                        qrCodeBitmap = data.qrCodeBitmap,
+                        wifiP2pRunning = data.wifiP2pRunning,
+                        showWifiDisabledDialog = data.showWifiDisabledDialog,
+                        isServerReady = data.openDirectoryUri != null || data.openFileUri != null
+                    )
+                }
+            }
+        }
+    }
     lateinit var wifiManager: WifiManager
+    lateinit var connectivityManager: ConnectivityManager
     lateinit var wifiP2pManager: WifiP2pManager
     lateinit var wifiP2pChannel: WifiP2pManager.Channel
     private val handler = Handler(Looper.getMainLooper())
@@ -92,7 +98,7 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
     private val localOnlyHotspotCallback = object : WifiManager.LocalOnlyHotspotCallback() {
         override fun onFailed(reason: Int) {
             super.onFailed(reason)
-            showSnackbar("The Local Only Hotspot failed with error code $reason")
+            showSnackbar("The Local Only Hotspot failed with error code $reason. On some devices, you must disconnect or disable WiFi to use this feature.")
             Log.e("Hotspot", reason.toString())
             repo.setHotspotStatus(false)
         }
@@ -124,13 +130,16 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
             }
             info.passphrase?.let { mPassword = it }
             mSsid = mSsid.replace("\"", "")
+            if (Build.VERSION.SDK_INT >= 36) {
+                Log.i("Hotspot", info.channels.toString())
+            }
             repo.setHotspotCredentials(mSsid, mPassword)
         }
     }
 
     private val wifiP2pActionListener = object : WifiP2pManager.ActionListener {
         override fun onFailure(reason: Int) {
-            if (uiState.value.uiRepoState.wifiP2pRunning) {
+            if (uiState.value.wifiP2pRunning) {
                 showSnackbar("Starting a WiFiDirect connection failed with error code $reason. It may not be supported on your device.")
                 Log.e("Hotspot", reason.toString())
                 repo.setHotspotStatus(false)
@@ -142,17 +151,18 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
         }
 
         override fun onSuccess() {
-            if (uiState.value.uiRepoState.wifiP2pRunning) {
+            if (uiState.value.wifiP2pRunning) {
                 repo.setHotspotStatus(true)
                 repo.setHotspotConnectingStatus(false)
             } else {
                 repo.setHotspotStatus(false)
+                wifiP2pChannel.close()
             }
         }
     }
 
     fun filePickerWarning(state: Boolean) {
-        _uiOnlyState.update { currentState ->
+        _uiState.update { currentState ->
             currentState.copy(filePickerWarning = state)
         }
     }
@@ -165,27 +175,84 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
         repo.setOpenFileUri(uri)
     }
 
-    @SuppressLint("MissingPermission", "InlinedApi")
+    @RequiresPermission(Manifest.permission.ACCESS_NETWORK_STATE)
+    fun isConflict(connectivityManager: ConnectivityManager, selectedBandMode: Int): Boolean {
+        val activeNetwork = connectivityManager.activeNetwork
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
+
+        val wifiFrequencyMhz =
+            if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ?: false) {
+                val transportInfo = capabilities.transportInfo
+                if (transportInfo is WifiInfo) {
+                    transportInfo.frequency
+                } else null
+            } else null
+        return when (selectedBandMode) {
+            0 -> wifiFrequencyMhz in 2400..2500
+            1 -> wifiFrequencyMhz in 4900..5900
+            2 -> wifiFrequencyMhz in 5925..7125
+            else -> false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @RequiresPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
     fun onToggleHotspot() {
-        if (!uiState.value.uiRepoState.isCheckedHotspot) {
-            if (uiState.value.uiRepoState.wifiMode != 0 && !wifiManager.isWifiEnabled) {
-                showWifiDisabledDialog(true)
-                return
-            }
-            repo.setHotspotStatus(false)
-            repo.setHotspotConnectingStatus(true)
-            Log.i("Hotspot", "Starting hotspot ${uiState.value.uiRepoState.wifiMode}")
-            if (uiState.value.uiRepoState.wifiMode == 0) {
-                wifiManager.startLocalOnlyHotspot(localOnlyHotspotCallback, handler)
-            } else {
-                try {
-                    val band = listOf(
-                        WifiP2pConfig.GROUP_OWNER_BAND_2GHZ, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ,
-                        WifiP2pConfig.GROUP_OWNER_BAND_6GHZ)[uiState.value.uiRepoState.wifiMode - 1]
+        try {
+            val useWifiAware = _uiState.value.useWifiAware
+            val wifiBand = _uiState.value.band
+            if (!_uiState.value.isCheckedHotspot) {
+                if (useWifiAware && !wifiManager.isWifiEnabled) {
+                    showWifiDisabledDialog(true)
+                    return
+                }
+                if (!useWifiAware && isConflict(connectivityManager, wifiBand)) {
+                    showWifiDisabledDialog(true)
+                    return
+                }
+                repo.setHotspotStatus(false)
+                repo.setHotspotConnectingStatus(true)
+                Log.i(
+                    "Hotspot",
+                    "Starting hotspot $useWifiAware $wifiBand"
+                )
+                if (!useWifiAware) {
+                    if (Build.VERSION.SDK_INT >= 36) {
+                        val band = listOf(
+                            SoftApConfiguration.BAND_2GHZ, SoftApConfiguration.BAND_5GHZ,
+                            SoftApConfiguration.BAND_6GHZ
+                        )[wifiBand]
+                        val channels = SparseIntArray(1).apply { put(band, 0) }
+                        val config = SoftApConfiguration.Builder()
+                            .setChannels(channels)
+                        wifiManager.startLocalOnlyHotspotWithConfiguration(
+                            config.build(),
+                            { handler.post(it) },
+                            localOnlyHotspotCallback
+                        )
+                    } else {
+                        wifiManager.startLocalOnlyHotspot(localOnlyHotspotCallback, handler)
+                    }
+                } else {
+                    val band = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                        listOf(
+                            WifiP2pConfig.GROUP_OWNER_BAND_2GHZ,
+                            WifiP2pConfig.GROUP_OWNER_BAND_5GHZ,
+                            WifiP2pConfig.GROUP_OWNER_BAND_6GHZ
+                        )[wifiBand]
+                    } else {
+                        listOf(
+                            WifiP2pConfig.GROUP_OWNER_BAND_2GHZ, WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+                        )[wifiBand]
+                    }
                     val wifiP2pConfigBuilder = WifiP2pConfig.Builder()
                     val mSsid = "DIRECT-SINKMESH"
-                    val characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*"
-                    val mPassword = List(15) { characters[SecureRandom().nextInt(characters.length)] }.joinToString("")
+                    val characters =
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*"
+                    val mPassword =
+                        List(15) { characters[SecureRandom().nextInt(characters.length)] }.joinToString(
+                            ""
+                        )
                     wifiP2pConfigBuilder.setNetworkName(mSsid)
                     wifiP2pConfigBuilder.setPassphrase(mPassword)
                     wifiP2pConfigBuilder.setGroupOperatingBand(band)
@@ -193,24 +260,26 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
                     repo.setWifiP2pRunning(true)
                     repo.setHotspotCredentials(mSsid, mPassword)
                     wifiP2pManager.createGroup(wifiP2pChannel, wifiP2pConfig, wifiP2pActionListener)
-                } catch (e: Exception) {
-                    showSnackbar(e.toString())
+                }
+            } else {
+                Log.i("Hotspot", "Stopping hotspot")
+                if (!useWifiAware) {
+                    localOnlyHotspotReservation?.close()
+                    repo.setHotspotStatus(false)
+                } else {
+                    repo.setWifiP2pRunning(false)
+                    wifiP2pManager.removeGroup(wifiP2pChannel, wifiP2pActionListener)
                 }
             }
-        } else {
-            Log.i("Hotspot", "Stopping hotspot")
-            if (uiState.value.uiRepoState.wifiMode == 0) {
-                localOnlyHotspotReservation?.close()
-                repo.setHotspotStatus(false)
-            } else {
-                repo.setWifiP2pRunning(false)
-                wifiP2pManager.removeGroup(wifiP2pChannel, wifiP2pActionListener)
-            }
+        } catch (e: Exception) {
+            showSnackbar(e.message.toString())
+            Log.e("Hotspot", e.message.toString(), e)
+            repo.setHotspotStatus(false)
         }
     }
 
     fun onToggleServer() {
-        if (!uiState.value.uiRepoState.isCheckedServer) {
+        if (!uiState.value.isCheckedServer) {
             repo.setServerStatus(true)
         } else {
             repo.setServerStatus(false)
@@ -218,13 +287,17 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
     }
 
     fun showMissingPermissionAlert(missingPermission: String) {
-        _uiOnlyState.update { currentState ->
+        _uiState.update { currentState ->
             currentState.copy(missingPermission = missingPermission)
         }
     }
 
-    fun setWifiMode(mode: Int) {
-        repo.setWifiMode(mode)
+    fun setBand(mode: Int) {
+        repo.setBand(mode)
+    }
+
+    fun setUseWifiAware(enabled: Boolean) {
+        repo.setUseWifiAware(enabled)
     }
 
     fun showQrCodeWifi(ssid: String, password: String) { showQrCode("WIFI:T:WPA;S:$ssid;P:$password;H:false;;") }
@@ -265,7 +338,7 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
     }
 
     fun showModifyHtmlPopup(state: Boolean) {
-        _uiOnlyState.update {
+        _uiState.update {
             it.copy(htmlPopup = state)
         }
     }

@@ -3,10 +3,13 @@
 package com.delamcode.datatransfer
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pManager
@@ -23,6 +26,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.annotation.RequiresPermission
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -91,15 +95,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
 import androidx.core.content.edit
 import androidx.core.text.isDigitsOnly
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.delamcode.datatransfer.ui.theme.DatatransferTheme
 import com.delamcode.datatransfer.ui.theme.Typography
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.properties.Delegates
 
 
@@ -112,7 +110,12 @@ class MainActivity : ComponentActivity() {
     lateinit var savedBodyHtml: String
 
     // Permissions
+    @RequiresPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
     fun checkLocationOnToggleHotspot() {
+        if (!mainViewModel.uiState.value.isCheckedHotspot && mainViewModel.uiState.value.useWifiAware) {
+            mainViewModel.wifiP2pChannel =
+                mainViewModel.wifiP2pManager.initialize(this, mainLooper, null)
+        }
         if (Build.VERSION.SDK_INT < 33) {
             val locationManager =
                 applicationContext.getSystemService(LOCATION_SERVICE) as LocationManager
@@ -126,12 +129,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    val requestPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    @SuppressLint("MissingPermission")
+    val requestPermissionLauncherHotspot =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) @RequiresPermission(
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        ) { granted ->
             if (granted) {
                 checkLocationOnToggleHotspot()
             } else {
                 mainViewModel.showMissingPermissionAlert(if (Build.VERSION.SDK_INT < 33) "Location access" else "Nearby WiFi Devices")
+            }
+        }
+
+    @SuppressLint("MissingPermission")
+    val requestPermissionLauncherServer =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) @RequiresPermission(
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        ) { granted ->
+            if (granted) {
+                onToggleServer()
+            } else {
+                mainViewModel.showMissingPermissionAlert("Nearby WiFi Devices")
             }
         }
 
@@ -145,7 +163,7 @@ class MainActivity : ComponentActivity() {
                 application, requiredPermission
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissionLauncher.launch(requiredPermission)
+            requestPermissionLauncherHotspot.launch(requiredPermission)
         } else {
             checkLocationOnToggleHotspot()
         }
@@ -155,7 +173,7 @@ class MainActivity : ComponentActivity() {
         if (!repo!!.state.value.isRunningServer) {
             val perm = "android.permission.ACCESS_LOCAL_NETWORK"
             if (ActivityCompat.checkSelfPermission(application, perm) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissionLauncher.launch(perm)
+                requestPermissionLauncherServer.launch(perm)
             } else {
                 val serverStartIntent = Intent(this, ServerService::class.java)
                 this.startForegroundService(serverStartIntent)
@@ -190,9 +208,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         mainViewModel.wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        mainViewModel.connectivityManager =
+            applicationContext.getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
         mainViewModel.wifiP2pManager = getSystemService(WIFI_P2P_SERVICE) as WifiP2pManager
-        mainViewModel.wifiP2pChannel =
-            mainViewModel.wifiP2pManager.initialize(this, mainLooper, null)
 
         repo = (application as DataTransferApp).repository
         sharedPref = this.getSharedPreferences("${this.packageName}", MODE_PRIVATE)
@@ -254,48 +272,23 @@ class MainActivity : ComponentActivity() {
                 intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri
             }
             fileUri?.let { uri ->
-                lifecycleScope.launch(Dispatchers.IO) {
-                    try {
-                        val cachedUri = copyUriToCache(uri)
-                        if (cachedUri != null) {
-                            withContext(Dispatchers.Main) {
-                                mainViewModel.onOpenFile(cachedUri)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) {
-                            mainViewModel.showSnackbar("Failed to process shared file: ${e.message}")
-                        }
-                    }
+                try {
+                    contentResolver.openInputStream(uri)?.close()
+                        ?: throw IllegalArgumentException("Cannot open shared file")
+                } catch (e: Exception) {
+                    mainViewModel.showSnackbar("Failed to process shared file: ${e.message}")
+                    return
                 }
+                mainViewModel.onOpenFile(uri)
             }
         }
     }
 
-    private fun copyUriToCache(uri: Uri): Uri? {
-        val returnCursor = contentResolver.query(uri, null, null, null, null) ?: return null
-        val nameIndex = returnCursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (!returnCursor.moveToFirst()) {
-            returnCursor.close()
-            return null
+    fun ContentResolver.queryDisplayName(uri: Uri): String? =
+        query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
-        val rawFileName = returnCursor.getString(nameIndex)
-        returnCursor.close()
 
-        val cleanFileName = rawFileName.map { ch ->
-            if (ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-') ch else '_'
-        }.joinToString("")
-
-        if (cleanFileName.trim().isEmpty()) return null
-
-        val cacheFile = File(cacheDir, cleanFileName)
-        contentResolver.openInputStream(uri)?.use { inputStream ->
-            FileOutputStream(cacheFile).use { outputStream ->
-                inputStream.copyTo(outputStream)
-            }
-        }
-        return Uri.fromFile(cacheFile)
-    }
 
 
     @Composable
@@ -307,37 +300,37 @@ class MainActivity : ComponentActivity() {
     ) {
         val mainUiState by mainViewModel.uiState.collectAsState()
         val context = LocalContext.current
-        var isFileMode by remember { mutableStateOf(mainUiState.uiRepoState.openFileUri != null) }
+        var isFileMode by remember { mutableStateOf(mainUiState.openFileUri != null) }
 
-        LaunchedEffect(mainUiState.uiRepoState.openFileUri) {
-            if (mainUiState.uiRepoState.openFileUri != null) {
+        LaunchedEffect(mainUiState.openFileUri) {
+            if (mainUiState.openFileUri != null) {
                 isFileMode = true
             }
         }
 
-        LaunchedEffect(mainUiState.uiRepoState.openDirectoryUri) {
-            if (mainUiState.uiRepoState.openDirectoryUri != null) {
+        LaunchedEffect(mainUiState.openDirectoryUri) {
+            if (mainUiState.openDirectoryUri != null) {
                 isFileMode = false
             }
         }
 
-        LaunchedEffect(mainUiState.uiOnlyState.missingPermission) {
-            if (mainUiState.uiOnlyState.missingPermission.isNotBlank()) {
+        LaunchedEffect(mainUiState.missingPermission) {
+            if (mainUiState.missingPermission.isNotBlank()) {
                 snackbarHostState.showSnackbar(
-                    message = "${mainUiState.uiOnlyState.missingPermission} is a required permission. No data is collected."
+                    message = "${mainUiState.missingPermission} is a required permission. No data is collected."
                 )
             }
         }
 
-        LaunchedEffect(mainUiState.uiRepoState.snackbarMessage) {
-            if (mainUiState.uiRepoState.snackbarMessage.isNotBlank()) {
+        LaunchedEffect(mainUiState.snackbarMessage) {
+            if (mainUiState.snackbarMessage.isNotBlank()) {
                 snackbarHostState.showSnackbar(
-                    message = mainUiState.uiRepoState.snackbarMessage
+                    message = mainUiState.snackbarMessage
                 )
                 mainViewModel.clearSnackbarMessage()
             }
         }
-        if (mainUiState.uiRepoState.isCheckedHotspot || mainUiState.uiRepoState.isCheckedServer) {
+        if (mainUiState.isCheckedHotspot || mainUiState.isCheckedServer) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -568,7 +561,7 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = {
-                                if (!mainUiState.uiRepoState.isCheckedServer) filePicker.launch(null) else mainViewModel.filePickerWarning(
+                                if (!mainUiState.isCheckedServer) filePicker.launch(null) else mainViewModel.filePickerWarning(
                                     true
                                 )
                             },
@@ -583,12 +576,12 @@ class MainActivity : ComponentActivity() {
                                 isFileMode = it
                                 mainViewModel.onOpenDirectory(null)
                             },
-                            enabled = !mainUiState.uiRepoState.isCheckedServer
+                            enabled = !mainUiState.isCheckedServer
                         )
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                if (!mainUiState.uiRepoState.isCheckedServer) singleFilePicker.launch(
+                                if (!mainUiState.isCheckedServer) singleFilePicker.launch(
                                     arrayOf("*/*")
                                 ) else mainViewModel.filePickerWarning(
                                     true
@@ -601,7 +594,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.width(8.dp))
                         IconButton(
                             onClick = {
-                                mainUiState.uiRepoState.openDirectoryUri?.let { uri ->
+                                mainUiState.openDirectoryUri?.let { uri ->
                                     val intent = Intent(Intent.ACTION_VIEW).apply {
                                         val documentUri =
                                             DocumentsContract.buildDocumentUriUsingTree(
@@ -621,7 +614,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            enabled = mainUiState.uiRepoState.openDirectoryUri != null
+                            enabled = mainUiState.openDirectoryUri != null
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.outline_open_in_new_24),
@@ -631,13 +624,15 @@ class MainActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.height(8.dp))
                     val selectionLabel = when {
-                        mainUiState.uiRepoState.openFileUri != null -> {
-                            "Selected File: " + (mainUiState.uiRepoState.openFileUri?.lastPathSegment
-                                ?: "Unknown File")
+                        mainUiState.openFileUri != null -> {
+                            val name =
+                                context.contentResolver.queryDisplayName(mainUiState.openFileUri!!)
+                            "Selected File: ${name ?: mainUiState.openFileUri?.lastPathSegment ?: "Unknown File"}"
                         }
 
-                        mainUiState.uiRepoState.openDirectoryUri != null -> {
-                            "Selected Dir: " + mainUiState.uiRepoState.openDirectoryUri?.path
+
+                        mainUiState.openDirectoryUri != null -> {
+                            "Selected Dir: " + mainUiState.openDirectoryUri?.path
                         }
 
                         else -> "No source selection"
@@ -647,8 +642,27 @@ class MainActivity : ComponentActivity() {
             }
             item {
                 Section {
-                    if (Build.VERSION.SDK_INT >= 36) {
-                        val wifiModes = listOf("LOH", "2GHz", "5GHz", "6GHz")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("LocalOnlyHotspot")
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = mainUiState.useWifiAware,
+                            onCheckedChange = {
+                                mainViewModel.setUseWifiAware(it)
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("WiFiAware")
+                    }
+                    if (Build.VERSION.SDK_INT >= 36 || mainUiState.useWifiAware) {
+                        val wifiModes = if (Build.VERSION.SDK_INT < 36) {
+                            listOf("2GHz", "5GHz")
+                        } else {
+                            listOf("2GHz", "5GHz", "6GHz")
+                        }
                         ButtonGroup(
                             overflowIndicator = { },
                             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -659,10 +673,10 @@ class MainActivity : ComponentActivity() {
                             wifiModes.forEachIndexed { index, label ->
                                 toggleableItem(
                                     weight = 1f,
-                                    checked = mainUiState.uiRepoState.wifiMode == index,
-                                    onCheckedChange = { mainViewModel.setWifiMode(index) },
+                                    checked = mainUiState.band == index,
+                                    onCheckedChange = { mainViewModel.setBand(index) },
                                     label = label,
-                                    enabled = !mainUiState.uiRepoState.isCheckedHotspot && mainUiState.uiRepoState.isEnabledHotspot
+                                    enabled = !mainUiState.isCheckedHotspot && mainUiState.isEnabledHotspot
                                 )
                             }
                         }
@@ -670,26 +684,26 @@ class MainActivity : ComponentActivity() {
 
                     ToggleButton(
                         onCheckedChange = { onToggleHotspot() },
-                        checked = mainUiState.uiRepoState.isCheckedHotspot,
+                        checked = mainUiState.isCheckedHotspot,
                         modifier = Modifier.size(extraLargeContainerSize()),
-                        enabled = mainUiState.uiRepoState.isEnabledHotspot
+                        enabled = mainUiState.isEnabledHotspot
                     ) {
-                        if (mainUiState.uiRepoState.isEnabledHotspot) {
+                        if (mainUiState.isEnabledHotspot) {
                             Text("Hotspot")
                         } else {
                             LoadingIndicator(modifier = Modifier.fillMaxSize())
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (mainUiState.uiRepoState.ssid.isNotBlank() && mainUiState.uiRepoState.password.isNotBlank()) {
-                        Text(mainUiState.uiRepoState.ssid)
-                        Text(mainUiState.uiRepoState.password)
+                    if (mainUiState.ssid.isNotBlank() && mainUiState.password.isNotBlank()) {
+                        Text(mainUiState.ssid)
+                        Text(mainUiState.password)
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = {
                                 mainViewModel.showQrCodeWifi(
-                                    mainUiState.uiRepoState.ssid,
-                                    mainUiState.uiRepoState.password
+                                    mainUiState.ssid,
+                                    mainUiState.password
                                 )
                             }
                         ) {
@@ -710,7 +724,7 @@ class MainActivity : ComponentActivity() {
                                 savedBodyHtml = sharedPref.getString("bodyHtml", defaultBody).toString()
                                 mainViewModel.showModifyHtmlPopup(true)
                             },
-                            enabled = !mainUiState.uiRepoState.isCheckedServer
+                            enabled = !mainUiState.isCheckedServer
                         ) {
                             Text("Modify HTML")
                         }
@@ -724,7 +738,7 @@ class MainActivity : ComponentActivity() {
                             label = { Text("Port") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             lineLimits = TextFieldLineLimits.SingleLine,
-                            enabled = !mainUiState.uiRepoState.isCheckedServer,
+                            enabled = !mainUiState.isCheckedServer,
                             placeholder = { Text("8080") },
                             inputTransformation =
                                 InputTransformation.maxLength(5).then {
@@ -745,22 +759,22 @@ class MainActivity : ComponentActivity() {
                     }
                     ToggleButton(
                         onCheckedChange = { onToggleServer() },
-                        checked = mainUiState.uiRepoState.isCheckedServer,
+                        checked = mainUiState.isCheckedServer,
                         modifier = Modifier.size(extraLargeContainerSize()),
-                        enabled = mainUiState.uiRepoState.isEnabledServer
+                        enabled = mainUiState.isEnabledServer
                     ) {
                         Text("Server")
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (mainUiState.uiRepoState.isCheckedServer) {
-                        Text(mainUiState.uiRepoState.serverUri)
+                    if (mainUiState.isCheckedServer) {
+                        Text(mainUiState.serverUri)
                         Text(
-                            "${mainUiState.uiRepoState.connectedClients} connected clients",
+                            "${mainUiState.connectedClients} connected clients",
                             style = Typography.bodySmallEmphasized
                         )
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { mainViewModel.showQrCode(mainUiState.uiRepoState.serverUri) },
+                            onClick = { mainViewModel.showQrCode(mainUiState.serverUri) },
                             modifier = Modifier.fillMaxWidth(0.6f)
                         ) {
                             Text("Show QR Code")
@@ -771,13 +785,13 @@ class MainActivity : ComponentActivity() {
         }
 
         CommonDialog(
-            visible = mainUiState.uiRepoState.qrCodeBitmap != null,
+            visible = mainUiState.qrCodeBitmap != null,
             onDismissRequest = { mainViewModel.hideQrCode() },
             title = "QR Code",
             content = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(8.dp))
-                    mainUiState.uiRepoState.qrCodeBitmap?.asImageBitmap()?.let { bitmap ->
+                    mainUiState.qrCodeBitmap?.asImageBitmap()?.let { bitmap ->
                         Image(
                             bitmap = bitmap,
                             contentDescription = "QR Code",
@@ -792,20 +806,28 @@ class MainActivity : ComponentActivity() {
             dismissButtonText = "Dismiss"
         )
 
+        val isWifiEnabled = remember(mainUiState.showWifiDisabledDialog) {
+            runCatching { mainViewModel.wifiManager.isWifiEnabled }.getOrDefault(false)
+        }
+
         CommonDialog(
-            visible = mainUiState.uiRepoState.showWifiDisabledDialog,
+            visible = mainUiState.showWifiDisabledDialog,
             onDismissRequest = { mainViewModel.showWifiDisabledDialog(false) },
-            title = "WiFi is disabled",
-            text = "WiFi Aware and WiFi Direct require WiFi to be enabled. Do you want to enable it now?",
+            title = if (!isWifiEnabled) "WiFi is disabled" else "WiFi Band Conflict",
+            text = if (!isWifiEnabled) {
+                "WiFi Aware and WiFi Direct require WiFi to be enabled. Do you want to enable it now?"
+            } else {
+                "Your active WiFi connection is using the same band as the hotspot. Please disconnect from it in settings."
+            },
             dismissButtonText = "Cancel",
-            confirmButtonText = "Enable",
+            confirmButtonText = if (!isWifiEnabled) "Enable" else "Settings",
             onConfirm = {
                 context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
             }
         )
 
         CommonDialog(
-            visible = mainUiState.uiOnlyState.filePickerWarning,
+            visible = mainUiState.filePickerWarning,
             onDismissRequest = { mainViewModel.filePickerWarning(false) },
             title = "File transfers could fail",
             text = "Changing the directory while the server is running could be dangerous. Make sure no file transfers are ongoing.",
@@ -820,7 +842,7 @@ class MainActivity : ComponentActivity() {
         var bodyHtml = savedBodyHtml
 
         CommonDialog(
-            visible = mainUiState.uiOnlyState.htmlPopup,
+            visible = mainUiState.htmlPopup,
             onDismissRequest = { mainViewModel.showModifyHtmlPopup(false) },
             title = "Custom HTML",
             content = {

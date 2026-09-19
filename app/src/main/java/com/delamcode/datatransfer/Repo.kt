@@ -16,13 +16,14 @@ data class DataModel (
     var openFileUri: Uri? = null,
     var ssid: String = "",
     var password: String = "",
-    var wifiMode: Int = 0,
     var qrCodeBitmap: Bitmap? = null,
     var connectedClients: Int = 0,
     var serverUri: String = "",
     var snackbarMessage: String = "",
     var wifiP2pRunning: Boolean = false,
     var showWifiDisabledDialog: Boolean = false,
+    val band: Int = 0,
+    val useWifiAware: Boolean = false,
 )
 
 class Repo (dataModel: DataModel) {
@@ -99,8 +100,12 @@ class Repo (dataModel: DataModel) {
             _state.update { it.copy(isConnectingServer = false) }
         }
     }
-    fun setWifiMode(mode: Int) {
-        _state.update { it.copy(wifiMode = mode) }
+    fun setBand(mode: Int) {
+        _state.update { it.copy(band = mode) }
+    }
+
+    fun setUseWifiAware(mode: Boolean) {
+        _state.update { it.copy(useWifiAware = mode) }
     }
     fun setQrCodeBitmap(bitmap: Bitmap?) {
         _state.update { it.copy(qrCodeBitmap = bitmap) }

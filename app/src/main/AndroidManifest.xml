@@ -6,6 +6,7 @@
         tools:targetApi="s" />
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK"
         android:minSdkVersion="36" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
