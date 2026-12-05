@@ -326,7 +326,6 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
                 bitmap[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
             }
         }
-
         return bitmap
     }
 
@@ -367,7 +366,6 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
             }
         }
     }
-
 }
 
 internal fun wifiSecurityTypeToQrType(securityType: Int): String =
