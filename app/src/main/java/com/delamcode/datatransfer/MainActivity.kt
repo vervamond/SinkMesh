@@ -703,7 +703,8 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 mainViewModel.showQrCodeWifi(
                                     mainUiState.ssid,
-                                    mainUiState.password
+                                    mainUiState.password,
+                                    mainUiState.wifiSecurityType
                                 )
                             }
                         ) {

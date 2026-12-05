@@ -46,6 +46,7 @@ data class MainUiState(
     val band: Int = 0,
     val ssid: String = "",
     val password: String = "",
+    val wifiSecurityType: String = "WPA",
     val connectedClients: Int = 0,
     val serverUri: String = "",
     val qrCodeBitmap: Bitmap? = null,
@@ -76,6 +77,7 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
                         band = data.band,
                         ssid = data.ssid,
                         password = data.password,
+                        wifiSecurityType = data.wifiSecurityType,
                         connectedClients = data.connectedClients,
                         serverUri = data.serverUri,
                         snackbarMessage = data.snackbarMessage,
@@ -133,7 +135,11 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
             if (Build.VERSION.SDK_INT >= 36) {
                 Log.i("Hotspot", info.channels.toString())
             }
-            repo.setHotspotCredentials(mSsid, mPassword)
+            repo.setHotspotCredentials(
+                mSsid,
+                mPassword,
+                wifiSecurityTypeToQrType(info.securityType)
+            )
         }
     }
 
@@ -300,7 +306,9 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
         repo.setUseWifiAware(enabled)
     }
 
-    fun showQrCodeWifi(ssid: String, password: String) { showQrCode("WIFI:T:WPA;S:$ssid;P:$password;H:false;;") }
+    fun showQrCodeWifi(ssid: String, password: String, securityType: String) {
+        showQrCode("WIFI:T:$securityType;S:$ssid;P:$password;H:false;;")
+    }
 
     fun showQrCode(string: String) {
         val qrCode = buildQrCode(string)
@@ -318,6 +326,7 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
                 bitmap[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
             }
         }
+
         return bitmap
     }
 
@@ -358,4 +367,11 @@ class MainViewModel(private val repo: Repo) : ViewModel() {
             }
         }
     }
+
 }
+
+internal fun wifiSecurityTypeToQrType(securityType: Int): String =
+    when (securityType) {
+        SoftApConfiguration.SECURITY_TYPE_WPA3_SAE -> "SAE"
+        else -> "WPA"
+    }

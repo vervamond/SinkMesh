@@ -1,17 +1,27 @@
 package com.delamcode.datatransfer
 
+import android.net.wifi.SoftApConfiguration
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
-import org.junit.Assert.*
-
-/**
- * Example local unit test, which will execute on the development machine (host).
- *
- * See [testing documentation](http://d.android.com/tools/testing).
- */
 class ExampleUnitTest {
     @Test
-    fun addition_isCorrect() {
-        assertEquals(4, 2 + 2)
+    fun wifiSecurityTypeUsesSAEForWpa3OnlyNetworks() {
+        assertEquals(
+            "SAE",
+            wifiSecurityTypeToQrType(SoftApConfiguration.SECURITY_TYPE_WPA3_SAE)
+        )
+    }
+
+    @Test
+    fun wifiSecurityTypeUsesWpaForWpa2AndTransitionNetworks() {
+        assertEquals(
+            "WPA",
+            wifiSecurityTypeToQrType(SoftApConfiguration.SECURITY_TYPE_WPA2_PSK)
+        )
+        assertEquals(
+            "WPA",
+            wifiSecurityTypeToQrType(SoftApConfiguration.SECURITY_TYPE_WPA3_SAE_TRANSITION)
+        )
     }
 }
