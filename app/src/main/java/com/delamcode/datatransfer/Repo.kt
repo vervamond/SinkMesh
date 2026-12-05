@@ -16,6 +16,7 @@ data class DataModel (
     var openFileUri: Uri? = null,
     var ssid: String = "",
     var password: String = "",
+    var wifiSecurityType: String = "WPA",
     var qrCodeBitmap: Bitmap? = null,
     var connectedClients: Int = 0,
     var serverUri: String = "",
@@ -58,17 +59,19 @@ class Repo (dataModel: DataModel) {
                 it.copy(
                     isConnectingHotspot = false,
                     ssid = "",
-                    password = ""
+                    password = "",
+                    wifiSecurityType = "WPA"
                 )
             }
         }
     }
 
-    fun setHotspotCredentials(ssid: String, password: String) {
+    fun setHotspotCredentials(ssid: String, password: String, wifiSecurityType: String = "WPA") {
         _state.update {
             it.copy(
                 ssid = ssid,
-                password = password
+                password = password,
+                wifiSecurityType = wifiSecurityType
             )
         }
     }
